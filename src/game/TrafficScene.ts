@@ -19,6 +19,7 @@ import {
   TramVisualRig,
   VehicleVisualRig,
 } from './meshes';
+import { resolvePointerInteractTarget } from './pointerTargets';
 import { TrafficSimulation } from './simulation';
 import { WATER_LEVEL_Y } from './terrainWater';
 import { GameMode, GamePhase, HudSnapshot, SimEvent } from './types';
@@ -78,6 +79,7 @@ export class TrafficScene {
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private hoveredIntersectionId: string | null = null;
+  private hoveredBrokenCarId: number | null = null;
   private pointerDownPos = { x: 0, y: 0 };
   private activePointers: Set<number> = new Set();
   private wasMultiTouch = false;
@@ -507,27 +509,36 @@ export class TrafficScene {
     const hits = this.raycaster.intersectObjects(this.interactables, false);
     if (hits.length === 0) return;
 
-    // Prioritize intersections & signal poles over cars if overlapping
-    const intHit = hits.find(
-      (h) => h.object.userData.interactType === 'intersection',
+    const target = resolvePointerInteractTarget(
+      hits.map((h) => ({
+        interactType: h.object.userData.interactType as string | undefined,
+        carId: h.object.userData.carId as number | undefined,
+        intersectionId: h.object.userData.intersectionId as string | undefined,
+      })),
+      this.sim.vehicles,
     );
-    if (intHit) {
-      const intersectionId = intHit.object.userData.intersectionId as string;
-      this.toggleIntersectionPhase(intersectionId);
+    if (!target) return;
+
+    if (target.kind === 'repair_car') {
+      if (this.sim.boostVehicle(target.carId)) {
+        this.hoveredBrokenCarId = null;
+      }
       return;
     }
 
-    const carHit = hits.find((h) => h.object.userData.interactType === 'car');
-    if (carHit) {
-      const carId = carHit.object.userData.carId as number;
-      this.sim.boostVehicle(carId);
+    if (target.kind === 'intersection') {
+      this.toggleIntersectionPhase(target.intersectionId);
+      return;
     }
+
+    this.sim.boostVehicle(target.carId);
   };
 
   private onPointerMove = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') return;
     if (this.sim.phase !== 'playing') {
       this.hoveredIntersectionId = null;
+      this.hoveredBrokenCarId = null;
       this.renderer.domElement.style.cursor = 'grab';
       return;
     }
@@ -538,16 +549,20 @@ export class TrafficScene {
     this.updatePointerNdc(e.clientX, e.clientY);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.interactables, false);
-    const intHit = hits.find(
-      (h) => h.object.userData.interactType === 'intersection',
+    const target = resolvePointerInteractTarget(
+      hits.map((h) => ({
+        interactType: h.object.userData.interactType as string | undefined,
+        carId: h.object.userData.carId as number | undefined,
+        intersectionId: h.object.userData.intersectionId as string | undefined,
+      })),
+      this.sim.vehicles,
     );
-    const carHit = hits.find((h) => h.object.userData.interactType === 'car');
 
-    this.hoveredIntersectionId = intHit
-      ? (intHit.object.userData.intersectionId as string)
-      : null;
-    this.renderer.domElement.style.cursor =
-      intHit || carHit ? 'pointer' : 'grab';
+    this.hoveredIntersectionId =
+      target?.kind === 'intersection' ? target.intersectionId : null;
+    this.hoveredBrokenCarId =
+      target?.kind === 'repair_car' ? target.carId : null;
+    this.renderer.domElement.style.cursor = target ? 'pointer' : 'grab';
   };
 
   private handleResize(): void {
@@ -1098,12 +1113,22 @@ export class TrafficScene {
           sirenPhase ? 0.15 : 2.0;
       }
 
-      // Breakdown hazard badge (click stalled car to repair!)
-      rig.breakdownBadge.visible = car.brokenDown && !car.bonked;
-      if (rig.breakdownBadge.visible) {
+      // Breakdown hazard badge (click stalled car OR its floating badge to repair!)
+      const isBrokenActive = car.brokenDown && !car.bonked;
+      rig.breakdownBadge.visible = isBrokenActive;
+      if (isBrokenActive) {
         rig.breakdownBadge.rotation.y = this.elapsedVisualSec * 3.2;
         rig.breakdownBadge.position.y =
           rig.moodGroup.position.y + 0.36 + Math.sin(this.elapsedVisualSec * 8) * 0.09;
+        const badgeHoverScale = this.hoveredBrokenCarId === car.id ? 1.24 : 1.0;
+        rig.breakdownBadge.scale.setScalar(badgeHoverScale);
+        // Expand collider vertically & slightly horizontally so both chassis and floating hazard badge are effortlessly clickable/tappable
+        rig.hitCollider.scale.set(1.35, 2.25, 1.35);
+        rig.hitCollider.position.y = 1.35;
+      } else {
+        rig.breakdownBadge.scale.setScalar(1.0);
+        rig.hitCollider.scale.set(1, 1, 1);
+        rig.hitCollider.position.y = 0.65;
       }
 
       // VIP golden convoy crown

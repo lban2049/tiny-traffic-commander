@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CHAPTERS, generateLevel } from './levelGenerator';
+import { resolvePointerInteractTarget } from './pointerTargets';
 import { TrafficSimulation } from './simulation';
 
 test('100-level 10-chapter generator + infinite L101+ produces valid deterministic levels across all 8 archetypes', () => {
@@ -369,3 +370,57 @@ test('Endless Shift mode scales through infinite waves without terminating in ca
   assert.equal(sim.waveIndex, 3, '24 cleared cars reaches wave 3');
   assert.equal(sim.shields, sim.config.maxShields, 'clearing 2 endless waves restores 1 shield heart');
 });
+
+test('broken-down car inside an intersection takes click priority over the intersection collider, while healthy cars do not', () => {
+  const sim = new TrafficSimulation(14);
+  sim.loadLevel(14, 'playing');
+  sim.vehicles = [];
+  sim.pedestrians = [];
+
+  const route = sim.config.routes[0];
+  const stop = route.stops[0];
+  const car = sim.spawnVehicleOnRoute(route.id, stop.stopS + 2.2, 'taxi')!;
+  assert.ok(car);
+
+  const intersectionId = sim.config.intersections[0].id;
+  // Simulate a raycast that hits BOTH the intersection box (first) AND the car inside it (second)
+  const overlappingHits = [
+    { interactType: 'intersection', intersectionId },
+    { interactType: 'car', carId: car.id },
+  ];
+
+  // Healthy car inside intersection -> intersection still wins so light toggling works cleanly
+  const healthyTarget = resolvePointerInteractTarget(overlappingHits, sim.vehicles);
+  assert.deepEqual(healthyTarget, { kind: 'intersection', intersectionId });
+
+  // Car breaks down inside intersection -> repair_car MUST win over intersection!
+  car.brokenDown = true;
+  car.speed = 0;
+  const brokenTarget = resolvePointerInteractTarget(overlappingHits, sim.vehicles);
+  assert.deepEqual(brokenTarget, { kind: 'repair_car', carId: car.id });
+
+  // Clicking the resolved repair target repairs the car and lets it resume and clear the intersection
+  const scoreBefore = sim.score;
+  const repaired = sim.boostVehicle(brokenTarget.carId);
+  assert.equal(repaired, true);
+  assert.equal(car.brokenDown, false);
+  assert.ok(sim.score >= scoreBefore + 120);
+
+  // After repair, clicking overlapping hits goes back to toggling the intersection
+  const afterRepairTarget = resolvePointerInteractTarget(overlappingHits, sim.vehicles);
+  assert.deepEqual(afterRepairTarget, { kind: 'intersection', intersectionId });
+
+  // Ensure downstream intersections along the route are green so the repaired car can drive straight to exit
+  const firstGate = sim.gates.get(stop.gateId)!;
+  for (const inter of sim.intersections.values()) {
+    if (inter.phase !== firstGate.axis) {
+      sim.toggleIntersectionPhase(inter.id);
+      sim.toggleIntersectionPhase(inter.id);
+    }
+  }
+
+  // Car accelerates out of the intersection and clears
+  for (let i = 0; i < 140; i++) sim.step(0.05);
+  assert.equal(car.cleared, true, 'repaired car resumes driving and clears the map');
+});
+
