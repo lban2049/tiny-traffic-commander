@@ -1,0 +1,6 @@
+{
+  "name": "小城指挥官 · Cozy Crossings",
+  "description": "一款可爱治愈系 3D 微缩模型交通指挥游戏，通过控制路口信号灯与车流疏导，挑战无限递增的城市堵车关卡。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
